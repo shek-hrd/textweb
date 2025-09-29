@@ -1,0 +1,880 @@
+<?php
+// Smart HTML Fetcher - Pure PHP Implementation
+// Real-time renderer switching with clickable navigation
+
+error_reporting(E_ALL);
+ini_set('display_errors', 1);
+
+class BrowserProxy {
+    private $user_agents = [
+        'lynx' => 'Lynx/2.8.9rel.1 libwww-FM/2.14 SSL-MM/1.4.1',
+        'w3m' => 'w3m/0.5.3+git20210102',
+        'elinks' => 'ELinks/0.13.2 (textmode; Linux)',
+        'browsh' => 'Mozilla/5.0 (X11; Linux x86_64; rv:77.0) Gecko/20100101 Firefox/77.0',
+        'carbonyl' => 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36'
+    ];
+    
+    private $renderer_info = [
+        'lynx' => [
+            'name' => 'Lynx Text Browser Emulation',
+            'description' => 'Mimics the classic Lynx text browser with numbered links at the bottom',
+            'features' => ['Pure text output', 'Numbered link references', 'Word wrapping at 78 characters', 'Minimal HTML parsing']
+        ],
+        'w3m' => [
+            'name' => 'W3M Terminal Browser Emulation', 
+            'description' => 'Emulates w3m with enhanced table rendering and inline link display',
+            'features' => ['ASCII table borders', 'Inline link URLs', '80-character line width', 'Enhanced typography']
+        ],
+        'elinks' => [
+            'name' => 'ELinks Enhanced Browser Emulation',
+            'description' => 'Simulates ELinks with form detection and visual enhancements',
+            'features' => ['Form field detection', 'Visual form boundaries', 'Enhanced headers', 'Interactive element indicators']
+        ],
+        'browsh' => [
+            'name' => 'Browsh Layout-Aware Renderer',
+            'description' => 'Attempts to preserve page layout with ASCII art representations',
+            'features' => ['Layout preservation', 'Semantic HTML detection', 'CSS-aware rendering', 'Enhanced visual formatting']
+        ],
+        'carbonyl' => [
+            'name' => 'Carbonyl Modern Web Renderer',
+            'description' => 'Modern HTML5 renderer with full semantic element support',
+            'features' => ['HTML5 semantic elements', 'Modern layout detection', 'Enhanced navigation', 'Progressive enhancement']
+        ]
+    ];
+    
+    public function __construct() {
+        // No system command detection needed
+    }
+    
+    private function analyzeUrl($url) {
+        $score = 0;
+        $features_needed = ['text'];
+        
+        $parsed = parse_url($url);
+        $domain = $parsed['host'] ?? '';
+        
+        $context = stream_context_create([
+            'http' => [
+                'method' => 'HEAD',
+                'timeout' => 10,
+                'user_agent' => 'Mozilla/5.0 (compatible; SmartHTMLFetcher/1.0)',
+                'follow_location' => true,
+                'max_redirects' => 3
+            ]
+        ]);
+        
+        $headers = @get_headers($url, 1, $context);
+        
+        if ($headers) {
+            $content_type = '';
+            if (isset($headers['Content-Type'])) {
+                $content_type = is_array($headers['Content-Type']) 
+                    ? end($headers['Content-Type']) 
+                    : $headers['Content-Type'];
+            }
+            
+            if (strpos($content_type, 'application/json') !== false) {
+                $score += 1;
+            } elseif (strpos($content_type, 'text/html') !== false) {
+                $score += 3;
+                $features_needed[] = 'tables';
+                
+                $complex_sites = [
+                    'github.com', 'stackoverflow.com', 'reddit.com',
+                    'twitter.com', 'x.com', 'facebook.com', 'youtube.com',
+                    'gmail.com', 'docs.google.com', 'web.whatsapp.com',
+                    'discord.com', 'slack.com', 'notion.so'
+                ];
+                
+                foreach ($complex_sites as $site) {
+                    if (strpos($domain, $site) !== false) {
+                        $score += 6;
+                        $features_needed = array_merge($features_needed, ['forms', 'css', 'js', 'modern']);
+                        break;
+                    }
+                }
+                
+                if (strpos($url, '?') !== false || strpos($url, '#') !== false) {
+                    $score += 2;
+                    $features_needed[] = 'forms';
+                }
+                
+                if (preg_match('/\/(app|dashboard|admin|api)/', $url)) {
+                    $score += 3;
+                    $features_needed[] = 'js';
+                }
+            }
+        }
+        
+        return ['score' => $score, 'features' => array_unique($features_needed)];
+    }
+    
+    private function selectRenderer($analysis) {
+        $score = $analysis['score'];
+        $features = $analysis['features'];
+        
+        if ($score <= 2 || (count($features) == 1 && $features[0] == 'text')) {
+            return 'lynx';
+        } elseif ($score <= 4 || in_array('tables', $features)) {
+            return 'w3m';
+        } elseif ($score <= 6 || in_array('forms', $features)) {
+            return 'elinks';
+        } elseif (in_array('js', $features) || in_array('modern', $features)) {
+            return 'carbonyl';
+        } else {
+            return 'browsh';
+        }
+    }
+    
+    public function fetchUrl($url, $force_renderer = null) {
+        if (!filter_var($url, FILTER_VALIDATE_URL)) {
+            return ['error' => 'Invalid URL'];
+        }
+        
+        $analysis = $this->analyzeUrl($url);
+        $renderer = $force_renderer ?: $this->selectRenderer($analysis);
+        
+        return $this->renderWithMethod($url, $renderer, $analysis);
+    }
+    
+    private function renderWithMethod($url, $method, $analysis) {
+        switch ($method) {
+            case 'lynx':
+                return $this->renderLynxStyle($url, $analysis);
+            case 'w3m':
+                return $this->renderW3mStyle($url, $analysis);
+            case 'elinks':
+                return $this->renderElinksStyle($url, $analysis);
+            case 'browsh':
+                return $this->renderBrowshStyle($url, $analysis);
+            case 'carbonyl':
+                return $this->renderCarbonylStyle($url, $analysis);
+            default:
+                return $this->renderLynxStyle($url, $analysis);
+        }
+    }
+    
+    private function fetchHtml($url, $user_agent) {
+        $html = false;
+        
+        $context = stream_context_create([
+            'http' => [
+                'timeout' => 20,
+                'user_agent' => $user_agent,
+                'follow_location' => true,
+                'max_redirects' => 5,
+                'ignore_errors' => true,
+                'header' => implode("\r\n", [
+                    'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+                    'Accept-Language: en-US,en;q=0.5',
+                    'Cache-Control: no-cache',
+                    'Connection: keep-alive'
+                ])
+            ],
+            'ssl' => [
+                'verify_peer' => false,
+                'verify_peer_name' => false,
+                'allow_self_signed' => true
+            ]
+        ]);
+        
+        $html = @file_get_contents($url, false, $context);
+        
+        if ($html === false && function_exists('curl_init')) {
+            $ch = curl_init();
+            curl_setopt_array($ch, [
+                CURLOPT_URL => $url,
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_FOLLOWLOCATION => true,
+                CURLOPT_MAXREDIRS => 5,
+                CURLOPT_TIMEOUT => 20,
+                CURLOPT_USERAGENT => $user_agent,
+                CURLOPT_SSL_VERIFYPEER => false,
+                CURLOPT_SSL_VERIFYHOST => false,
+                CURLOPT_HTTPHEADER => [
+                    'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+                    'Accept-Language: en-US,en;q=0.5',
+                    'Cache-Control: no-cache'
+                ]
+            ]);
+            
+            $html = curl_exec($ch);
+            $http_code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            curl_close($ch);
+            
+            if ($html === false || $http_code >= 400) {
+                $html = false;
+            }
+        }
+        
+        if ($html === false) {
+            $test_html = @file_get_contents('http://httpbin.org/html', false, $context);
+            if ($test_html === false) {
+                return $this->generateErrorPage($url, 'Network access appears to be restricted on this server.');
+            } else {
+                return $this->generateErrorPage($url, 'Could not fetch this specific URL. It may be blocked or unavailable.');
+            }
+        }
+        
+        if (function_exists('gzdecode') && strlen($html) > 2 && substr($html, 0, 2) === "\x1f\x8b") {
+            $decompressed = @gzdecode($html);
+            if ($decompressed !== false) {
+                $html = $decompressed;
+            }
+        }
+        
+        return $html;
+    }
+    
+    private function generateErrorPage($url, $message) {
+        return '<!DOCTYPE html>
+<html>
+<head><title>Error</title></head>
+<body>
+<h1>Cannot Access URL</h1>
+<p><strong>URL:</strong> ' . htmlspecialchars($url) . '</p>
+<p><strong>Error:</strong> ' . htmlspecialchars($message) . '</p>
+<p>This might be due to:</p>
+<ul>
+<li>Server firewall restrictions</li>
+<li>The target website blocking requests</li>
+<li>Network connectivity issues</li>
+<li>SSL/HTTPS certificate problems</li>
+</ul>
+<p>Try with a different URL like <code>http://example.com</code> or <code>https://httpbin.org/html</code></p>
+</body>
+</html>';
+    }
+    
+    private function renderLynxStyle($url, $analysis) {
+        $html = $this->fetchHtml($url, $this->user_agents['lynx']);
+        if ($html === false) {
+            return ['error' => 'Failed to fetch URL'];
+        }
+        
+        if (strpos($html, 'Cannot Access URL') !== false) {
+            return ['error' => strip_tags($html)];
+        }
+        
+        $text = $this->htmlToLynxText($html, $url);
+        
+        return [
+            'content' => $text,
+            'browser' => 'lynx',
+            'analysis' => $analysis,
+            'url' => $url,
+            'info' => $this->renderer_info['lynx']
+        ];
+    }
+    
+    private function renderW3mStyle($url, $analysis) {
+        $html = $this->fetchHtml($url, $this->user_agents['w3m']);
+        if ($html === false) {
+            return ['error' => 'Failed to fetch URL'];
+        }
+        
+        $text = $this->htmlToW3mText($html, $url);
+        
+        return [
+            'content' => $text,
+            'browser' => 'w3m',
+            'analysis' => $analysis,
+            'url' => $url,
+            'info' => $this->renderer_info['w3m']
+        ];
+    }
+    
+    private function renderElinksStyle($url, $analysis) {
+        $html = $this->fetchHtml($url, $this->user_agents['elinks']);
+        if ($html === false) {
+            return ['error' => 'Failed to fetch URL'];
+        }
+        
+        $text = $this->htmlToElinksText($html, $url);
+        
+        return [
+            'content' => $text,
+            'browser' => 'elinks',
+            'analysis' => $analysis,
+            'url' => $url,
+            'info' => $this->renderer_info['elinks']
+        ];
+    }
+    
+    private function renderBrowshStyle($url, $analysis) {
+        $html = $this->fetchHtml($url, $this->user_agents['browsh']);
+        if ($html === false) {
+            return ['error' => 'Failed to fetch URL'];
+        }
+        
+        $text = $this->htmlToBrowshText($html, $url);
+        
+        return [
+            'content' => $text,
+            'browser' => 'browsh',
+            'analysis' => $analysis,
+            'url' => $url,
+            'info' => $this->renderer_info['browsh']
+        ];
+    }
+    
+    private function renderCarbonylStyle($url, $analysis) {
+        $html = $this->fetchHtml($url, $this->user_agents['carbonyl']);
+        if ($html === false) {
+            return ['error' => 'Failed to fetch URL'];
+        }
+        
+        $text = $this->htmlToCarbonylText($html, $url);
+        
+        return [
+            'content' => $text,
+            'browser' => 'carbonyl',
+            'analysis' => $analysis,
+            'url' => $url,
+            'info' => $this->renderer_info['carbonyl']
+        ];
+    }
+    
+    private function htmlToLynxText($html, $base_url) {
+        $links = [];
+        $link_counter = 1;
+        
+        $html = preg_replace('/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/si', '', $html);
+        $html = preg_replace('/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/si', '', $html);
+        $html = preg_replace('/<!--.*?-->/s', '', $html);
+        
+        $html = preg_replace_callback('/<a[^>]+href=["\']([^"\']+)["\'][^>]*>([^<]+)<\/a>/i', 
+            function($matches) use (&$links, &$link_counter, $base_url) {
+                $href = $this->resolveUrl($matches[1], $base_url);
+                $links[$link_counter] = $href;
+                return $matches[2] . '[' . $link_counter++ . ']';
+            }, $html);
+        
+        $html = preg_replace('/<h[1-6][^>]*>/i', "\n\n", $html);
+        $html = preg_replace('/<\/h[1-6]>/i', "\n" . str_repeat('=', 50) . "\n", $html);
+        
+        $html = preg_replace('/<p[^>]*>/i', "\n\n   ", $html);
+        $html = preg_replace('/<br[^>]*>/i', "\n", $html);
+        $html = preg_replace('/<li[^>]*>/i', "\n   * ", $html);
+        
+        $text = strip_tags($html);
+        $text = preg_replace('/\n\s*\n\s*\n/', "\n\n", $text);
+        $text = preg_replace('/[ \t]+/', ' ', $text);
+        $text = wordwrap(trim($text), 78, "\n", false);
+        
+        if (!empty($links)) {
+            $text .= "\n\n" . str_repeat('=', 50) . "\nReferences:\n\n";
+            foreach ($links as $num => $url) {
+                $text .= "   $num. <a href=\"?url=" . urlencode($url) . "\" class=\"internal-link\">$url</a>\n";
+            }
+        }
+        
+        return $text;
+    }
+    
+    private function htmlToW3mText($html, $base_url) {
+        $html = preg_replace('/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/si', '', $html);
+        $html = preg_replace('/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/si', '', $html);
+        
+        $html = preg_replace('/<table[^>]*>/i', "\n┌" . str_repeat('─', 70) . "┐\n", $html);
+        $html = preg_replace('/<\/table>/i', "└" . str_repeat('─', 70) . "┘\n", $html);
+        $html = preg_replace('/<tr[^>]*>/i', "│ ", $html);
+        $html = preg_replace('/<\/tr>/i', " │\n", $html);
+        $html = preg_replace('/<t[hd][^>]*>/i', "", $html);
+        $html = preg_replace('/<\/t[hd]>/i', " │ ", $html);
+        
+        $html = preg_replace_callback('/<a[^>]+href=["\']([^"\']+)["\'][^>]*>([^<]+)<\/a>/i',
+            function($matches) use ($base_url) {
+                $href = $this->resolveUrl($matches[1], $base_url);
+                return '→ <a href="?url=' . urlencode($href) . '" class="internal-link">' . $matches[2] . '</a> ⟨' . $href . '⟩';
+            }, $html);
+        
+        $html = preg_replace('/<h([1-6])[^>]*>/i', "\n\n", $html);
+        $html = preg_replace('/<\/h[1-6]>/i', "\n" . str_repeat('─', 60) . "\n", $html);
+        
+        $html = preg_replace('/<p[^>]*>/i', "\n\n", $html);
+        $html = preg_replace('/<br[^>]*>/i', "\n", $html);
+        $html = preg_replace('/<li[^>]*>/i', "\n • ", $html);
+        
+        $text = strip_tags($html, '<a>');
+        $text = preg_replace('/\n\s*\n\s*\n/', "\n\n", $text);
+        $text = preg_replace('/[ \t]+/', ' ', $text);
+        
+        return wordwrap(trim($text), 80, "\n", false);
+    }
+    
+    private function htmlToElinksText($html, $base_url) {
+        $html = preg_replace('/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/si', '', $html);
+        $html = preg_replace('/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/si', '', $html);
+        
+        $html = preg_replace('/<form[^>]*>/i', "\n╔══ FORM ══════════════════════════════════╗\n", $html);
+        $html = preg_replace('/<\/form>/i', "╚═══════════════════════════════════════════╝\n", $html);
+        $html = preg_replace('/<input[^>]+type=["\']text["\'][^>]*>/i', "[Text Input Field]", $html);
+        $html = preg_replace('/<input[^>]+type=["\']submit["\'][^>]*>/i', "[Submit Button]", $html);
+        $html = preg_replace('/<textarea[^>]*>/i', "[Text Area:", $html);
+        $html = preg_replace('/<\/textarea>/i', "]", $html);
+        $html = preg_replace('/<select[^>]*>/i', "[Dropdown:", $html);
+        $html = preg_replace('/<\/select>/i', "]", $html);
+        $html = preg_replace('/<option[^>]*>/i', " • ", $html);
+        
+        $html = preg_replace_callback('/<a[^>]+href=["\']([^"\']+)["\'][^>]*>([^<]+)<\/a>/i',
+            function($matches) use ($base_url) {
+                $href = $this->resolveUrl($matches[1], $base_url);
+                return '🔗 <a href="?url=' . urlencode($href) . '" class="internal-link">' . $matches[2] . '</a>';
+            }, $html);
+        
+        $html = preg_replace('/<h1[^>]*>/i', "\n\n▓▓ ", $html);
+        $html = preg_replace('/<\/h1>/i', " ▓▓\n", $html);
+        $html = preg_replace('/<h([2-6])[^>]*>/i', "\n\n▒▒ ", $html);
+        $html = preg_replace('/<\/h[2-6]>/i', " ▒▒\n", $html);
+        
+        $html = preg_replace('/<p[^>]*>/i', "\n\n", $html);
+        $html = preg_replace('/<br[^>]*>/i', "\n", $html);
+        $html = preg_replace('/<li[^>]*>/i', "\n ► ", $html);
+        
+        $text = strip_tags($html, '<a>');
+        $text = preg_replace('/\n\s*\n\s*\n/', "\n\n", $text);
+        
+        return wordwrap(trim($text), 85, "\n", false);
+    }
+    
+    private function htmlToBrowshText($html, $base_url) {
+        return $this->htmlToAdvancedText($html, 'browsh', $base_url);
+    }
+    
+    private function htmlToCarbonylText($html, $base_url) {
+        return $this->htmlToAdvancedText($html, 'carbonyl', $base_url);
+    }
+    
+    private function htmlToAdvancedText($html, $style, $base_url) {
+        $html = preg_replace('/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/si', '', $html);
+        $html = preg_replace('/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/si', '', $html);
+        
+        if ($style === 'carbonyl') {
+            $html = preg_replace('/<nav[^>]*>/i', "\n╭─ NAVIGATION " . str_repeat('─', 50) . "╮\n", $html);
+            $html = preg_replace('/<\/nav>/i', "╰" . str_repeat('─', 65) . "╯\n", $html);
+            
+            $html = preg_replace('/<header[^>]*>/i', "\n┏━ HEADER " . str_repeat('━', 55) . "┓\n", $html);
+            $html = preg_replace('/<\/header>/i', "┗" . str_repeat('━', 65) . "┛\n", $html);
+            
+            $html = preg_replace('/<main[^>]*>/i', "\n┌─ MAIN CONTENT " . str_repeat('─', 45) . "┐\n", $html);
+            $html = preg_replace('/<\/main>/i', "└" . str_repeat('─', 61) . "┘\n", $html);
+            
+            $html = preg_replace('/<aside[^>]*>/i', "\n╔═ SIDEBAR " . str_repeat('═', 50) . "╗\n", $html);
+            $html = preg_replace('/<\/aside>/i', "╚" . str_repeat('═', 61) . "╝\n", $html);
+            
+            $html = preg_replace('/<footer[^>]*>/i', "\n▓▓ FOOTER " . str_repeat('▓', 50) . "▓▓\n", $html);
+            $html = preg_replace('/<\/footer>/i', "▓" . str_repeat('▓', 61) . "▓\n", $html);
+        }
+        
+        $html = preg_replace_callback('/<a[^>]+href=["\']([^"\']+)["\'][^>]*>([^<]+)<\/a>/i',
+            function($matches) use ($base_url) {
+                $href = $this->resolveUrl($matches[1], $base_url);
+                return '🌐 <a href="?url=' . urlencode($href) . '" class="internal-link">' . $matches[2] . '</a>';
+            }, $html);
+        
+        $html = preg_replace('/<h1[^>]*>/i', "\n\n█████ ", $html);
+        $html = preg_replace('/<\/h1>/i', " █████\n", $html);
+        $html = preg_replace('/<h2[^>]*>/i', "\n\n▓▓▓ ", $html);
+        $html = preg_replace('/<\/h2>/i', " ▓▓▓\n", $html);
+        $html = preg_replace('/<h([3-6])[^>]*>/i', "\n\n▒▒ ", $html);
+        $html = preg_replace('/<\/h[3-6]>/i', " ▒▒\n", $html);
+        
+        $html = preg_replace('/<ul[^>]*>/i', "\n", $html);
+        $html = preg_replace('/<ol[^>]*>/i', "\n", $html);
+        $html = preg_replace('/<li[^>]*>/i', "\n ◆ ", $html);
+        
+        $html = preg_replace('/<p[^>]*>/i', "\n\n", $html);
+        $html = preg_replace('/<br[^>]*>/i', "\n", $html);
+        
+        $text = strip_tags($html, '<a>');
+        $text = preg_replace('/\n\s*\n\s*\n/', "\n\n", $text);
+        
+        return wordwrap(trim($text), 90, "\n", false);
+    }
+    
+    private function resolveUrl($url, $base_url) {
+        if (filter_var($url, FILTER_VALIDATE_URL)) {
+            return $url;
+        }
+        
+        $base = parse_url($base_url);
+        
+        if ($url[0] === '/') {
+            return $base['scheme'] . '://' . $base['host'] . $url;
+        }
+        
+        $path = dirname($base['path'] ?? '/');
+        if ($path === '.') $path = '/';
+        
+        return $base['scheme'] . '://' . $base['host'] . rtrim($path, '/') . '/' . $url;
+    }
+    
+    public function getStatus() {
+        return [
+            'available_renderers' => array_keys($this->renderer_info),
+            'mode' => 'Pure PHP (no shell commands)',
+            'features' => 'HTML parsing, link extraction, table rendering, form detection'
+        ];
+    }
+}
+
+// AJAX endpoint
+if (isset($_GET['ajax']) && $_GET['ajax'] === '1' && isset($_GET['url'])) {
+    header('Content-Type: application/json');
+    
+    $proxy = new BrowserProxy();
+    $url = $_GET['url'];
+    $renderer = isset($_GET['renderer']) && !empty($_GET['renderer']) ? $_GET['renderer'] : null;
+    
+    $result = $proxy->fetchUrl($url, $renderer);
+    echo json_encode($result);
+    exit;
+}
+
+// Web interface
+$proxy = new BrowserProxy();
+
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && !isset($_GET['url'])) {
+    $status = $proxy->getStatus();
+    ?>
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Smart HTML Fetcher</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <style>
+        body { font-family: monospace; max-width: 1000px; margin: 0 auto; padding: 20px; background: #f5f5f5; }
+        .container { background: white; padding: 25px; border-radius: 8px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); }
+        .title { text-align: center; color: #2c3e50; font-size: 28px; font-weight: bold; margin-bottom: 10px; }
+        .subtitle { text-align: center; color: #7f8c8d; margin-bottom: 30px; }
+        .form-row { display: flex; gap: 10px; margin-bottom: 20px; align-items: end; }
+        .form-group { flex: 1; }
+        .form-group.url { flex: 3; }
+        label { display: block; margin-bottom: 5px; font-weight: bold; color: #34495e; }
+        input[type="url"] { width: 100%; padding: 12px; font-family: monospace; border: 2px solid #ddd; border-radius: 4px; font-size: 14px; }
+        select { width: 100%; padding: 12px; font-family: monospace; border: 2px solid #ddd; border-radius: 4px; font-size: 14px; }
+        button { padding: 12px 24px; font-family: monospace; background: #3498db; color: white; border: none; border-radius: 4px; cursor: pointer; font-size: 14px; }
+        button:hover { background: #2980b9; }
+        .status { background: #ecf0f1; padding: 20px; margin: 20px 0; border-radius: 4px; border-left: 4px solid #3498db; }
+        .loading { text-align: center; color: #7f8c8d; margin: 20px 0; display: none; }
+        #content { display: none; }
+        .content-area { background: #f8f9fa; padding: 20px; margin: 20px 0; border-radius: 4px; white-space: pre-wrap; line-height: 1.5; max-height: 600px; overflow-y: auto; }
+        .renderer-info { background: #e8f4fd; padding: 15px; margin: 15px 0; border-radius: 4px; border-left: 4px solid #3498db; }
+        .renderer-name { font-weight: bold; color: #2c3e50; margin-bottom: 8px; }
+        .renderer-desc { color: #34495e; margin-bottom: 10px; }
+        .renderer-features { font-size: 12px; color: #7f8c8d; }
+        .internal-link { color: #3498db; text-decoration: underline; cursor: pointer; }
+        .internal-link:hover { color: #2980b9; }
+        .about { background: #f8f9fa; padding: 20px; margin: 20px 0; border-radius: 4px; }
+        .donation { background: #fff3cd; padding: 20px; margin: 20px 0; border-radius: 4px; border-left: 4px solid #ffc107; }
+        .wallet-address { font-family: monospace; background: #f8f9fa; padding: 8px; border-radius: 4px; cursor: pointer; user-select: all; }
+        .wallet-tooltip { position: relative; display: inline-block; }
+        .wallet-tooltip .tooltip-content { visibility: hidden; position: absolute; bottom: 125%; left: 50%; margin-left: -150px; width: 300px; background: #333; color: white; text-align: center; padding: 15px; border-radius: 6px; z-index: 1; opacity: 0; transition: opacity 0.3s; }
+        .wallet-tooltip:hover .tooltip-content { visibility: visible; opacity: 1; }
+        .amount-converter { display: none; margin-top: 15px; }
+        .amount-row { display: flex; gap: 10px; margin-bottom: 15px; align-items: center; }
+        .amount-input { flex: 1; padding: 8px; border: 1px solid #ddd; border-radius: 4px; font-family: monospace; }
+        .qr-code { text-align: center; margin-top: 15px; display: none; }
+        .details { margin: 15px 0; }
+        .details summary { cursor: pointer; padding: 10px; background: #f8f9fa; border-radius: 4px; }
+        .details[open] summary { background: #e9ecef; }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrious/4.0.2/qrious.min.js"></script>
+</head>
+<body>
+    <div class="container">
+        <h1 class="title">Smart HTML Fetcher</h1>
+        <p class="subtitle">Intelligent web page rendering with multiple text browser emulations</p>
+        
+        <div class="form-row">
+            <div class="form-group url">
+                <label for="url">🌐 URL to Browse:</label>
+                <input type="url" id="url" name="url" placeholder="https://example.com">
+            </div>
+            <div class="form-group">
+                <label for="renderer">🖥️ Renderer:</label>
+                <select id="renderer" name="renderer">
+                    <option value="">Auto-select</option>
+                    <option value="lynx">Lynx</option>
+                    <option value="w3m">W3M</option>
+                    <option value="elinks">ELinks</option>
+                    <option value="browsh">Browsh</option>
+                    <option value="carbonyl">Carbonyl</option>
+                </select>
+            </div>
+            <div class="form-group">
+                <button onclick="fetchPage()">🚀 Browse</button>
+            </div>
+        </div>
+        
+        <div class="loading" id="loading">
+            <p>⏳ Fetching and rendering page...</p>
+        </div>
+        
+        <div id="content">
+            <div id="renderer-info" class="renderer-info"></div>
+            <div id="page-content" class="content-area"></div>
+        </div>
+        
+        <div class="about">
+            <h3>📋 About Smart HTML Fetcher</h3>
+            <p>This web application intelligently fetches and renders web pages using different text-based browser emulation techniques. It analyzes the complexity of the target website and automatically selects the most appropriate rendering method, or allows manual selection for comparison.</p>
+            
+            <p><strong>Key Features:</strong></p>
+            <ul>
+                <li>🤖 <strong>Automatic Renderer Selection:</strong> Analyzes page complexity and selects optimal rendering method</li>
+                <li>🔄 <strong>Real-time Switching:</strong> Switch between renderers instantly without page reload</li>
+                <li>🔗 <strong>Clickable Navigation:</strong> Browse websites seamlessly within the interface</li>
+                <li>📱 <strong>Pure PHP Implementation:</strong> Works on any shared hosting without shell access</li>
+                <li>🎨 <strong>Multiple Rendering Styles:</strong> From simple Lynx-style to advanced layout-aware rendering</li>
+            </ul>
+            
+            <p><strong>Created by:</strong> Fando & Shekhrd</p>
+        </div>
+        
+        <div class="donation">
+            <h3>💝 Support Development</h3>
+            <p>If you find this tool useful, consider supporting its development:</p>
+            
+            <div class="wallet-tooltip">
+                <div class="wallet-address" onclick="toggleDonation()">
+                    Donate BTC: 0x6f602be9fccf656c8c3e9f36d2064d580264b393
+                </div>
+                <div class="tooltip-content">
+                    <div id="wallet-qr-hover"></div>
+                    <p>(BNB Smart Chain - BEP 20 network, no NFT)</p>
+                </div>
+            </div>
+            
+            <div class="amount-converter" id="donation-panel">
+                <div class="amount-row">
+                    <input type="number" id="btc-amount" class="amount-input" placeholder="BTC Amount" value="0.00111" step="0.00001" onchange="convertBtcToUsd()">
+                    <span>BTC</span>
+                    <span>⇄</span>
+                    <input type="number" id="usd-amount" class="amount-input" placeholder="USD Amount" onchange="convertUsdToBtc()">
+                    <span>USD</span>
+                </div>
+                <div class="qr-code" id="payment-qr">
+                    <canvas id="qr-canvas" width="200" height="200"></canvas>
+                    <p>Scan to pay <span id="payment-amount"></span></p>
+                </div>
+            </div>
+        </div>
+        
+        <details class="details">
+            <summary><strong>🧪 Test URLs</strong></summary>
+            <p>Try these URLs to test different features:</p>
+            <ul>
+                <li><code><a href="#" onclick="testUrl('http://example.com')">http://example.com</a></code> - Simple site (Lynx style)</li>
+                <li><code><a href="#" onclick="testUrl('https://httpbin.org/html')">https://httpbin.org/html</a></code> - HTML test page</li>
+                <li><code><a href="#" onclick="testUrl('http://info.cern.ch/hypertext/WWW/TheProject.html')">http://info.cern.ch/hypertext/WWW/TheProject.html</a></code> - First website</li>
+                <li><code><a href="#" onclick="testUrl('https://en.wikipedia.org/wiki/Command-line_interface')">https://en.wikipedia.org/wiki/Command-line_interface</a></code> - Complex content</li>
+                <li><code><a href="#" onclick="testUrl('http://textfiles.com')">http://textfiles.com</a></code> - Text-heavy site</li>
+            </ul>
+        </details>
+        
+        <div class="status">
+            <h3>📊 System Status:</h3>
+            <p><strong>Mode:</strong> <?= $status['mode'] ?></p>
+            <p><strong>Available Renderers:</strong> <?= implode(', ', $status['available_renderers']) ?></p>
+            <p><strong>Features:</strong> <?= $status['features'] ?></p>
+        </div>
+    </div>
+
+    <script>
+        let currentBtcPrice = 0;
+        
+        // Fetch current BTC price
+        async function fetchBtcPrice() {
+            try {
+                const response = await fetch('https://api.coinbase.com/v2/exchange-rates?currency=BTC');
+                const data = await response.json();
+                currentBtcPrice = parseFloat(data.data.rates.USD);
+                document.getElementById('btc-amount').onchange();
+            } catch (error) {
+                console.error('Error fetching BTC price:', error);
+                currentBtcPrice = 50000; // Fallback price
+                document.getElementById('btc-amount').onchange();
+            }
+        }
+        
+        function convertBtcToUsd() {
+            const btcAmount = parseFloat(document.getElementById('btc-amount').value) || 0;
+            const usdAmount = (btcAmount * currentBtcPrice).toFixed(2);
+            document.getElementById('usd-amount').value = usdAmount;
+            updatePaymentQR();
+        }
+        
+        function convertUsdToBtc() {
+            const usdAmount = parseFloat(document.getElementById('usd-amount').value) || 0;
+            const btcAmount = (usdAmount / currentBtcPrice).toFixed(5);
+            document.getElementById('btc-amount').value = btcAmount;
+            updatePaymentQR();
+        }
+        
+        function updatePaymentQR() {
+            const btcAmount = document.getElementById('btc-amount').value;
+            const usdAmount = document.getElementById('usd-amount').value;
+            const walletAddress = '0x6f602be9fccf656c8c3e9f36d2064d580264b393';
+            
+            // Generate payment URI (simplified - in real implementation would include amount)
+            const paymentUri = walletAddress;
+            
+            // Generate QR code
+            const qr = new QRious({
+                element: document.getElementById('qr-canvas'),
+                value: paymentUri,
+                size: 200,
+                backgroundAlpha: 1,
+                foreground: '#000',
+                level: 'M'
+            });
+            
+            document.getElementById('payment-amount').textContent = btcAmount + ' BTC ( + usdAmount + ')';
+            document.getElementById('payment-qr').style.display = 'block';
+        }
+        
+        function toggleDonation() {
+            const panel = document.getElementById('donation-panel');
+            panel.style.display = panel.style.display === 'none' ? 'block' : 'none';
+            if (panel.style.display === 'block') {
+                updatePaymentQR();
+            }
+        }
+        
+        // Generate hover QR code
+        const hoverQr = new QRious({
+            element: document.createElement('canvas'),
+            value: '0x6f602be9fccf656c8c3e9f36d2064d580264b393',
+            size: 150
+        });
+        document.getElementById('wallet-qr-hover').appendChild(hoverQr.canvas);
+        
+        async function fetchPage() {
+            const url = document.getElementById('url').value;
+            const renderer = document.getElementById('renderer').value;
+            
+            if (!url) {
+                alert('Please enter a URL');
+                return;
+            }
+            
+            document.getElementById('loading').style.display = 'block';
+            document.getElementById('content').style.display = 'none';
+            
+            try {
+                const response = await fetch(`?ajax=1&url=${encodeURIComponent(url)}&renderer=${encodeURIComponent(renderer)}`);
+                const result = await response.json();
+                
+                if (result.error) {
+                    alert('Error: ' + result.error);
+                    return;
+                }
+                
+                displayResult(result);
+            } catch (error) {
+                alert('Error fetching page: ' + error.message);
+            } finally {
+                document.getElementById('loading').style.display = 'none';
+            }
+        }
+        
+        function displayResult(result) {
+            // Update renderer info
+            const rendererInfo = document.getElementById('renderer-info');
+            rendererInfo.innerHTML = `
+                <div class="renderer-name">${result.info.name}</div>
+                <div class="renderer-desc">${result.info.description}</div>
+                <div class="renderer-features"><strong>Features:</strong> ${result.info.features.join(' • ')}</div>
+                <div style="margin-top: 10px; font-size: 12px; color: #7f8c8d;">
+                    <strong>Complexity Score:</strong> ${result.analysis.score}/10 • 
+                    <strong>Detected Features:</strong> ${result.analysis.features.join(', ')}
+                </div>
+            `;
+            
+            // Update content with clickable links
+            const contentArea = document.getElementById('page-content');
+            contentArea.innerHTML = result.content.replace(
+                /<a href="([^"]*)" class="internal-link">([^<]*)<\/a>/g,
+                '<a href="$1" class="internal-link" onclick="navigateToUrl(\'$1\'); return false;">$2</a>'
+            );
+            
+            document.getElementById('content').style.display = 'block';
+        }
+        
+        function navigateToUrl(urlWithParams) {
+            // Extract the URL from the query parameter
+            const urlMatch = urlWithParams.match(/url=([^&]*)/);
+            if (urlMatch) {
+                const decodedUrl = decodeURIComponent(urlMatch[1]);
+                document.getElementById('url').value = decodedUrl;
+                fetchPage();
+            }
+        }
+        
+        function testUrl(url) {
+            document.getElementById('url').value = url;
+            fetchPage();
+        }
+        
+        // Auto-fetch when renderer changes
+        document.getElementById('renderer').addEventListener('change', function() {
+            if (document.getElementById('url').value) {
+                fetchPage();
+            }
+        });
+        
+        // Enter key support
+        document.getElementById('url').addEventListener('keypress', function(event) {
+            if (event.key === 'Enter') {
+                fetchPage();
+            }
+        });
+        
+        // Initialize BTC price
+        fetchBtcPrice();
+    </script>
+</body>
+</html>
+    <?php
+    exit;
+}
+
+if (isset($_GET['url'])) {
+    $url = $_GET['url'];
+    $force_renderer = isset($_GET['renderer']) && !empty($_GET['renderer']) ? $_GET['renderer'] : null;
+    
+    $result = $proxy->fetchUrl($url, $force_renderer);
+    
+    if (isset($result['error'])) {
+        ?>
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Error - Smart HTML Fetcher</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <style>
+        body { font-family: monospace; max-width: 800px; margin: 0 auto; padding: 20px; background: #f5f5f5; }
+        .error { background: #f8d7da; border: 1px solid #f5c6cb; color: #721c24; padding: 20px; border-radius: 4px; }
+        .back-link { display: inline-block; margin-bottom: 20px; padding: 10px 15px; background: #3498db; color: white; text-decoration: none; border-radius: 4px; }
+        .back-link:hover { background: #2980b9; }
+    </style>
+</head>
+<body>
+    <a href="?" class="back-link">← Back to Smart HTML Fetcher</a>
+    <div class="error">
+        <h1>❌ Error</h1>
+        <p><?= htmlspecialchars($result['error']) ?></p>
+    </div>
+</body>
+</html>
+        <?php
+        exit;
+    }
+    
+    // Redirect to main page - this shouldn't happen with AJAX
+    header('Location: ?');
+    exit;
+}
+?>
